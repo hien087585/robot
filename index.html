@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Đầu robot</title>
+<style>
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:#0b0d0f;color:#e9f3f3;font:17px/1.45 system-ui,"Segoe UI",Roboto,sans-serif;overflow:hidden;display:flex;flex-direction:column}
+[hidden]{display:none!important}
+button,input{font:inherit;color:inherit;border:0;border-radius:12px;background:#22282b;min-height:44px;padding:8px 14px}
+button{cursor:pointer}
+button[aria-pressed=true]{background:#14c8cf;color:#04282a}
+:focus-visible{outline:3px solid #fff;outline-offset:2px}
+
+/* Khuôn mặt */
+#mat{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;gap:16vmin;background:none;border-radius:0;width:100%}
+.con-mat{width:27vmin;height:27vmin;border-radius:50%;background:radial-gradient(circle,#8ffcff 0 25%,#16d5dc 60%,#0aa9b4);box-shadow:0 0 9vmin #12cdd5}
+.nghe .con-mat{background:radial-gradient(circle,#e2ffd9 0 25%,#7ee66a 60%,#4cb83a);box-shadow:0 0 9vmin #6fdc5c}
+.nghi .con-mat{background:radial-gradient(circle,#fff3cf 0 25%,#ffc845 60%,#e09c12);box-shadow:0 0 9vmin #ffc23a}
+
+/* Phụ đề và nút */
+#duoi{padding:0 16px 16px;display:grid;gap:10px;width:100%;max-width:900px;margin:0 auto}
+#loi{text-align:center;font-size:clamp(18px,3.4vmin,26px);min-height:1.5em;margin:0}
+#trangthai{text-align:center;color:#9fb0b2;font-size:15px;margin:0}
+#nut{display:flex;flex-wrap:wrap;gap:8px;justify-content:center}
+form{display:flex;gap:8px}
+form input{flex:1;min-width:0}
+#cam{position:fixed;top:12px;right:12px;width:min(34vw,260px);border-radius:12px;background:#000}
+@media(max-height:480px){#cam{width:16vw}#duoi{gap:6px;padding-bottom:8px}}
+.chimat #duoi,.chimat #cam{display:none}
+.chimat .con-mat{width:min(46vmin,36vw);height:min(46vmin,36vw)}
+video{position:fixed;width:2px;height:2px;opacity:0;pointer-events:none}
+#batdau{position:fixed;inset:0;background:#0b0d0f;display:grid;place-content:center;justify-items:center;gap:16px;padding:24px;text-align:center}
+#batdau h1{margin:0;font-size:34px}
+#batdau p{margin:0;max-width:34em;color:#b7c6c8}
+#batdau button{background:#14c8cf;color:#04282a;font-weight:600;font-size:20px;padding:14px 30px}
+</style>
+</head>
+<body>
+
+<button id="mat" aria-label="Chạm để nói chuyện với robot">
+  <span class="con-mat"></span><span class="con-mat"></span>
+</button>
+<canvas id="cam" width="320" height="240"></canvas>
+<video id="video" playsinline muted></video>
+
+<div id="duoi">
+  <p id="loi" aria-live="polite"></p>
+  <p id="trangthai"></p>
+  <form id="go"><input id="cau" placeholder="Hoặc gõ: bạn thấy gì?" autocomplete="off" aria-label="Gõ câu hỏi"><button>Gửi</button></form>
+  <div id="nut">
+    <button id="nutNghe" aria-pressed="false">Luôn nghe</button>
+    <button id="nutKe" aria-pressed="true">Tự kể khi thấy đồ vật</button>
+    <button id="nutDoi">Đổi camera</button>
+    <button id="nutMat">Chỉ hiện mặt</button>
+    <button id="nutCam" aria-pressed="true">Hiện camera</button>
+  </div>
+</div>
+
+<div id="batdau">
+  <h1>Đầu robot</h1>
+  <p>Bấm nút rồi cho phép dùng camera và micro. Khi lắp vào thân, chọn “Chỉ hiện mặt”; nhấn giữ mắt 1 giây rồi thả để thoát. Lần đầu cần mạng để tải mô hình nhận diện, có thể mất một lúc.</p>
+  <button id="nutBat">Đánh thức robot</button>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+<script>
+// ===================== 1. CHỈNH Ở ĐÂY =====================
+const TEN_ROBOT = "Bi";
+const DO_TIN_CAY = 0.55;   // thấp hơn: thấy nhiều vật hơn nhưng nhầm nhiều hơn
+const NGHI_GIUA_HAI_LAN = 250;   // mili giây nghỉ giữa hai lần nhìn; máy yếu thì tăng lên
+const NHAC_LAI_SAU = 60000;      // sau 60 giây mới kể lại cùng một loại đồ vật
+
+// 80 loại vật mà mô hình COCO-SSD biết. Tên đầu dùng để nói, các tên sau để hiểu câu hỏi.
+const TEN_VAT = {
+  person:"người", bicycle:"xe đạp", car:"ô tô|xe hơi", motorcycle:"xe máy", airplane:"máy bay", bus:"xe buýt",
+  train:"tàu hỏa|xe lửa", truck:"xe tải", boat:"thuyền", "traffic light":"đèn giao thông", "fire hydrant":"trụ cứu hỏa",
+  "stop sign":"biển báo dừng", "parking meter":"đồng hồ đỗ xe", bench:"ghế băng", bird:"con chim|chim", cat:"con mèo|mèo",
+  dog:"con chó|chó", horse:"con ngựa|ngựa", sheep:"con cừu|cừu", cow:"con bò|bò", elephant:"con voi|voi", bear:"con gấu|gấu",
+  zebra:"ngựa vằn", giraffe:"hươu cao cổ", backpack:"ba lô|balo|cặp sách", umbrella:"cái ô|cái dù", handbag:"túi xách",
+  tie:"cà vạt", suitcase:"va li|vali", frisbee:"đĩa ném", skis:"ván trượt tuyết", snowboard:"ván trượt tuyết đơn",
+  "sports ball":"quả bóng", kite:"con diều|diều", "baseball bat":"gậy bóng chày", "baseball glove":"găng bóng chày",
+  skateboard:"ván trượt", surfboard:"ván lướt sóng", "tennis racket":"vợt tennis|vợt", bottle:"cái chai|chai",
+  "wine glass":"ly rượu", cup:"cái cốc|cốc|ly", fork:"cái nĩa|nĩa", knife:"con dao|dao", spoon:"cái thìa|thìa|muỗng",
+  bowl:"cái bát|bát|tô", banana:"quả chuối|chuối", apple:"quả táo|táo", sandwich:"bánh mì kẹp|bánh mì", orange:"quả cam",
+  broccoli:"súp lơ", carrot:"củ cà rốt|cà rốt", "hot dog":"xúc xích", pizza:"pizza", donut:"bánh donut", cake:"bánh kem|bánh ngọt",
+  chair:"cái ghế|ghế", couch:"ghế sofa|sofa", "potted plant":"chậu cây|cái cây", bed:"cái giường|giường",
+  "dining table":"cái bàn|bàn", toilet:"bồn cầu", tv:"màn hình|tivi|ti vi", laptop:"laptop|máy tính",
+  mouse:"con chuột|chuột", remote:"cái điều khiển|điều khiển", keyboard:"bàn phím", "cell phone":"điện thoại",
+  microwave:"lò vi sóng", oven:"lò nướng", toaster:"máy nướng bánh", sink:"bồn rửa", refrigerator:"tủ lạnh",
+  book:"quyển sách|sách", clock:"đồng hồ", vase:"bình hoa|lọ hoa", scissors:"cái kéo|kéo", "teddy bear":"gấu bông",
+  "hair drier":"máy sấy tóc", toothbrush:"bàn chải đánh răng|bàn chải"
+};
+
+// ===================== 2. TRẠNG THÁI CHUNG =====================
+const $ = id => document.getElementById(id);
+const video = $("video"), but = $("cam").getContext("2d");
+let moHinh = null, phiaCamera = "user", luongCamera = null;
+let dangNoi = false, dangNghe = false, luonNghe = false, tuKe = true;
+let dangThay = {};             // vd {person: 1, cup: 2}
+const lichSu = [];             // 5 lần nhìn gần nhất, để bớt chớp tắt
+const lanKeCuoi = {};
+const nhin = {x: 0, y: 0};     // hướng mắt, từ -1 đến 1
+
+const tenVat = loai => (TEN_VAT[loai] || loai).split("|")[0];
+const trangThai = t => $("trangthai").textContent = t;
+const chon = ds => ds[Math.floor(Math.random() * ds.length)];
+function macDinh() {
+  trangThai(NhanGiong ? "Chạm vào mắt rồi nói" : "Trình duyệt này không nghe được giọng nói, bạn gõ câu hỏi nhé");
+}
+
+// ===================== 3. NHÌN: camera + phát hiện vật =====================
+async function moCamera() {
+  if (!navigator.mediaDevices) throw new Error("Trang phải mở bằng https hoặc localhost thì mới dùng được camera");
+  luongCamera?.getTracks().forEach(t => t.stop());
+  luongCamera = await navigator.mediaDevices.getUserMedia({video: {facingMode: phiaCamera, width: 640, height: 480}});
+  video.srcObject = luongCamera;
+  await video.play();
+}
+
+async function vongNhin() {
+  try {
+    if (moHinh && video.readyState >= 2 && video.videoWidth) {
+      const vat = await moHinh.detect(video, 20, DO_TIN_CAY);
+      veCamera(vat);
+      capNhat(vat);
+    }
+  } catch (e) { console.error(e); }
+  setTimeout(vongNhin, NGHI_GIUA_HAI_LAN);
+}
+
+function veCamera(vat) {
+  const c = but.canvas, W = video.videoWidth, H = video.videoHeight, guong = phiaCamera === "user";
+  c.height = Math.round(c.width * H / W);
+  const k = c.width / W;
+  but.save();
+  if (guong) { but.translate(c.width, 0); but.scale(-1, 1); }
+  but.drawImage(video, 0, 0, c.width, c.height);
+  but.restore();
+  but.lineWidth = 2; but.font = "600 14px system-ui"; but.textBaseline = "top";
+  for (const v of vat) {
+    let [x, y, w, h] = v.bbox.map(n => n * k);
+    if (guong) x = c.width - x - w;
+    const chu = `${tenVat(v.class)} ${Math.round(v.score * 100)}%`;
+    const tx = Math.max(0, x), ty = Math.max(0, y);
+    but.strokeStyle = but.fillStyle = "#16d5dc";
+    but.strokeRect(x, y, w, h);
+    but.fillRect(tx, ty, but.measureText(chu).width + 8, 18);
+    but.fillStyle = "#04282a";
+    but.fillText(chu, tx + 4, ty + 2);
+  }
+}
+
+function capNhat(vat) {
+  // Đếm từng loại trong khung hình này
+  const dem = {};
+  for (const v of vat) dem[v.class] = (dem[v.class] || 0) + 1;
+  lichSu.push(dem);
+  if (lichSu.length > 5) lichSu.shift();
+
+  // Một vật chỉ được tính khi có mặt ở đa số 5 khung hình gần nhất (lấy số ở giữa)
+  dangThay = {};
+  if (lichSu.length >= 3)
+    for (const loai of new Set(lichSu.flatMap(Object.keys))) {
+      const so = lichSu.map(d => d[loai] || 0).sort((a, b) => a - b)[Math.floor(lichSu.length / 2)];
+      if (so) dangThay[loai] = so;
+    }
+
+  // Mắt nhìn theo người to nhất (gần nhất); không có người thì theo vật to nhất
+  const dienTich = v => v.bbox[2] * v.bbox[3] * (v.class === "person" ? 100 : 1);
+  const dich = [...vat].sort((a, b) => dienTich(b) - dienTich(a))[0];
+  if (dich) {
+    const [x, y, w, h] = dich.bbox;
+    nhin.x = 1 - 2 * (x + w / 2) / video.videoWidth;   // đảo chiều vì robot đối diện với bạn
+    nhin.y = 2 * (y + h / 3) / video.videoHeight - 1;
+  } else nhin.x = nhin.y = 0;
+
+  // Tự kể khi có thứ mới xuất hiện
+  const gio = Date.now();
+  const moi = Object.keys(dangThay).filter(l => gio - (lanKeCuoi[l] || 0) > NHAC_LAI_SAU);
+  if (tuKe && moi.length && !dangNoi && !dangNghe) {
+    moi.forEach(l => lanKeCuoi[l] = gio);
+    const coNguoi = moi.includes("person"), do_ = moi.filter(l => l !== "person");
+    noi([coNguoi && "Xin chào bạn!", do_.length && `A, mình thấy ${ke(do_)}.`].filter(Boolean).join(" "));
+  }
+}
+
+function ke(cacLoai) {
+  const ds = cacLoai.map(l => `${dangThay[l]} ${tenVat(l)}`);
+  return ds.length > 1 ? ds.slice(0, -1).join(", ") + " và " + ds.at(-1) : ds[0];
+}
+
+// ===================== 4. NGHĨ: câu hỏi vào, câu trả lời ra =====================
+// Muốn robot thông minh hơn thì chỉ cần thay hàm này bằng lời gọi tới một mô hình ngôn ngữ.
+const boDau = s => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d");
+async function nghi(cauHoi) {
+  let cau = " " + cauHoi.toLowerCase().normalize("NFC").replace(/[.,!?;:]/g, " ").replace(/\s+/g, " ").trim() + " ";
+  const khongDau = boDau(cau) === cau;     // người dùng gõ không dấu
+  const co = (...tu) => tu.some(t => cau.includes(" " + (khongDau ? boDau(t) : t) + " "));
+  const thay = Object.keys(dangThay);
+
+  if (co("thấy gì", "nhìn thấy gì", "thấy những gì", "có gì", "cái gì đây", "đây là gì", "đây là cái gì", "cái gì"))
+    return !moHinh ? "Mắt mình chưa mở xong, bạn đợi chút nhé." :
+      thay.length ? `Mình đang thấy ${ke(thay)}.` : "Mình chưa nhận ra vật nào. Bạn đưa lại gần hơn nhé.";
+
+  if (co("tên gì", "tên là gì", "bạn là ai", "mày là ai", "tên bạn là gì")) return `Mình là ${TEN_ROBOT}, robot bìa các tông của bạn.`;
+  if (co("mấy giờ")) { const d = new Date(); return `Bây giờ là ${d.getHours()} giờ ${d.getMinutes()} phút.`; }
+  if (co("ngày mấy", "ngày bao nhiêu", "thứ mấy", "hôm nay là ngày"))
+    return "Hôm nay là " + new Date().toLocaleDateString("vi-VN", {weekday: "long", day: "numeric", month: "long", year: "numeric"}) + ".";
+  if (co("làm được gì", "biết làm gì")) return "Mình nhận ra khoảng 80 loại đồ vật, đếm chúng, xem giờ và kể chuyện cười.";
+
+  // Hỏi về một vật cụ thể: "có cái cốc không", "có mấy người"
+  if (co("có", "thấy", "mấy", "bao nhiêu", "đâu", "nhìn")) {
+    let trung = null, dai = 0;
+    for (const loai in TEN_VAT) for (const ten of TEN_VAT[loai].split("|"))
+      if (ten.length > dai && !(khongDau && ten.length < 4) && co(ten)) {   // gõ không dấu thì bỏ tên quá ngắn: "ban" là bạn hay bàn?
+        trung = loai; dai = ten.length; }
+    if (trung) return !moHinh ? "Mắt mình chưa mở xong, bạn đợi chút nhé." :
+      dangThay[trung] ? `Có, mình thấy ${dangThay[trung]} ${tenVat(trung)}.` : `Mình không thấy ${tenVat(trung)} nào cả.`;
+  }
+
+  if (co("chuyện cười", "kể chuyện", "đùa")) return chon([
+    "Vì sao robot không bao giờ sợ tối? Vì mắt nó tự phát sáng!",
+    "Mình đi khám, bác sĩ bảo mình bị thiếu pin chứ không thiếu ngủ.",
+    "Đố bạn cái gì càng sạc càng khoẻ? Là mình đó!"]);
+  if (co("cảm ơn", "cám ơn")) return "Không có gì đâu!";
+  if (co("khoẻ không", "khỏe không")) return "Mình khoẻ, pin vẫn còn. Còn bạn thì sao?";
+  if (co("tạm biệt", "bye")) return "Tạm biệt, hẹn gặp lại bạn!";
+  if (co("chào", "hello", "hi", "ơi", "alo")) return chon(["Chào bạn!", "Mình đây!", "Xin chào, rất vui được gặp bạn!"]);
+  return "Câu này mình chưa biết trả lời. Bạn thử hỏi: bạn thấy gì?";
+}
+
+// ===================== 5. NÓI =====================
+let giongViet = null;
+function timGiong() { giongViet = window.speechSynthesis?.getVoices().find(g => /^vi/i.test(g.lang)) || null; }
+timGiong();
+window.speechSynthesis?.addEventListener?.("voiceschanged", timGiong);
+
+function noi(cau) {
+  $("loi").textContent = cau;
+  return new Promise(xong => {
+    dangNoi = true; bieuCam(""); trangThai("Đang nói");
+    let daXong = false;
+    const ket = () => { if (daXong) return; daXong = true; dangNoi = false; macDinh(); xong(); if (luonNghe) setTimeout(nghe, 300); };
+    const duPhong = 1500 + cau.length * 130;   // phòng khi trình duyệt không báo đã nói xong
+    if (!window.speechSynthesis) return setTimeout(ket, duPhong);
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(cau);
+    u.lang = "vi-VN"; if (giongViet) u.voice = giongViet;
+    u.pitch = 1.4; u.rate = 1.05;              // giọng cao một chút cho giống robot nhỏ
+    u.onend = ket;
+    u.onerror = () => setTimeout(ket, 1500);
+    speechSynthesis.speak(u);
+    setTimeout(ket, duPhong + 4000);
+  });
+}
+
+// ===================== 6. NGHE =====================
+const NhanGiong = window.SpeechRecognition || window.webkitSpeechRecognition;
+function nghe() {
+  if (!NhanGiong || dangNoi || dangNghe) return;
+  const r = new NhanGiong();
+  r.lang = "vi-VN"; r.interimResults = false;
+  let cauNghe = "", loi = "";
+  dangNghe = true; bieuCam("nghe"); trangThai("Đang nghe…");
+  r.onresult = e => cauNghe = e.results[0][0].transcript;
+  r.onerror = e => loi = e.error;
+  r.onend = () => {
+    dangNghe = false; bieuCam(""); macDinh();
+    if (cauNghe) return traLoi(cauNghe);
+    if (loi === "not-allowed" || loi === "service-not-allowed") { batLuonNghe(false); return trangThai("Micro đang bị chặn, hãy cho phép trong cài đặt trình duyệt"); }
+    if (loi === "network") { batLuonNghe(false); return trangThai("Nghe giọng nói cần có mạng"); }
+    if (luonNghe) setTimeout(nghe, 400);
+    else if (loi) trangThai("Mình chưa nghe rõ, chạm vào mắt rồi nói lại nhé");
+  };
+  try { r.start(); } catch (e) { dangNghe = false; bieuCam(""); }
+}
+
+async function traLoi(cau) {
+  bieuCam("nghi"); trangThai(`Bạn: ${cau}`);
+  const dap = await nghi(cau);
+  await new Promise(r => setTimeout(r, 500));
+  return noi(dap);
+}
+
+// ===================== 7. MẮT =====================
+const haiMat = [...document.querySelectorAll(".con-mat")];
+const bieuCam = kieu => $("mat").className = kieu;
+let mx = 0, my = 0, chopLuc = 2000;
+function veMat(t) {
+  mx += (nhin.x - mx) * .08; my += (nhin.y - my) * .08;
+  if (t > chopLuc + 160) chopLuc = t + 2000 + Math.random() * 4000;
+  const chop = t > chopLuc ? .08 : 1;                       // chớp mắt
+  const nhip = dangNoi ? 1 + .13 * Math.sin(t / 70) : 1;    // nhấp nháy khi nói
+  for (const m of haiMat) m.style.transform = `translate(${mx * 9}vmin,${my * 7}vmin) scale(${2 - nhip},${nhip * chop})`;
+  requestAnimationFrame(veMat);
+}
+requestAnimationFrame(veMat);
+
+// ===================== 8. NÚT BẤM VÀ KHỞI ĐỘNG =====================
+function batLuonNghe(b) { luonNghe = b; $("nutNghe").setAttribute("aria-pressed", b); }
+$("mat").onclick = e => {
+  if (!document.body.classList.contains("chimat") || !luc || e.timeStamp - luc < 900) return nghe();
+  document.body.classList.remove("chimat");
+  if (document.fullscreenElement) document.exitFullscreen();
+};
+// Chế độ gắn vào thân robot: chỉ còn đôi mắt, toàn màn hình. Nhấn giữ 1 giây rồi thả để thoát.
+$("nutMat").onclick = () => { document.body.classList.add("chimat"); document.documentElement.requestFullscreen?.().catch(() => {}); };
+let luc = 0;
+$("mat").onpointerdown = e => luc = e.timeStamp;
+$("mat").oncontextmenu = e => e.preventDefault();
+$("go").onsubmit = e => { e.preventDefault(); const c = $("cau").value.trim(); if (c) { $("cau").value = ""; traLoi(c); } };
+$("nutNghe").onclick = () => { batLuonNghe(!luonNghe); if (luonNghe) nghe(); };
+$("nutKe").onclick = () => { tuKe = !tuKe; $("nutKe").setAttribute("aria-pressed", tuKe); };
+$("nutCam").onclick = () => { const an = $("cam").hidden = !$("cam").hidden; $("nutCam").setAttribute("aria-pressed", !an); };
+$("nutDoi").onclick = async () => {
+  phiaCamera = phiaCamera === "user" ? "environment" : "user";
+  lichSu.length = 0;
+  try { await moCamera(); } catch (e) { trangThai("Không đổi được camera: " + e.message); }
+};
+if (!NhanGiong) $("nutNghe").hidden = true;
+
+$("nutBat").onclick = async () => {
+  $("batdau").hidden = true;
+  navigator.wakeLock?.request("screen").catch(() => {});     // giữ màn hình luôn sáng
+  let loiMat = "";
+  const chao = noi(`Xin chào, mình là ${TEN_ROBOT}. Mình đang mở mắt, bạn đợi chút nhé.`);
+  try { await moCamera(); } catch (e) { loiMat = "Không mở được camera: " + e.message; }
+  if (!loiMat) try {
+    moHinh = await cocoSsd.load();
+    vongNhin();
+  } catch (e) { loiMat = "Không tải được mô hình nhận diện, hãy kiểm tra mạng rồi mở lại trang"; console.error(e); }
+  await chao;
+  if (loiMat) trangThai(loiMat + ". Robot vẫn trò chuyện được.");
+  else if (window.speechSynthesis && !giongViet) trangThai("Máy này chưa có giọng đọc tiếng Việt, hãy thử Microsoft Edge");
+};
+</script>
+</body>
+</html>
